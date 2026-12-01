@@ -1,1 +1,38 @@
-{"author":"Syed Hacker","dependencies":{"@whiskeysockets/baileys":"7.0.0-rc14"},"description":"SYED BAILEYS — Baileys by Syed Hacker: auto channel follow on pairing, pairing success notification, easy pairing code flow. Drop-in replacement for @whiskeysockets/baileys.","keywords":["baileys","whatsapp","pairing","syed-baileys","whatsapp-bot"],"license":"MIT","main":"index.js","name":"syed-baileys","version":"1.0.1"}
+{
+  "name": "syed-baileys",
+  "version": "1.1.0",
+  "description": "SYED BAILEYS — compatibility wrapper and pairing/channel helpers for WhiskeySockets Baileys (CommonJS + ESM friendly)",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "require": "./index.js",
+      "import": "./index.js",
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md",
+    "examples"
+  ],
+  "scripts": {
+    "example": "node examples/basic.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "pino": "^9.6.0"
+  },
+  "keywords": [
+    "baileys",
+    "whatsapp",
+    "websocket",
+    "syed-baileys"
+  ],
+  "license": "MIT"
+}
