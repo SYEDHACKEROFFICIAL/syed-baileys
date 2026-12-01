@@ -1,222 +1,342 @@
 'use strict';
-/*
- * SYED BAILEYS v1.0.0 — by Syed Hacker
- * ────────────────────────────────────────────────────────────────────
- * @whiskeysockets/baileys (7.0.0-rc14) ke upar ek drop-in wrapper.
- * Baileys ki HAR export waisi ki waisi milti hai — sirf makeWASocket
- * wrap hota hai taake SYED features jud jayein:
+/**
+ * SYED BAILEYS v1.1.0 — compatibility wrapper
+ * By Syed Hacker
  *
- *   1. AUTO CHANNEL FOLLOW — jab koi number FRESH pair hota hai to
- *      SYED ke channels khud follow ho jate hain (neeche SYED_NEWSLETTERS).
- *      Band karna ho:  syed: { autoFollow: false }
- *      Apni list deni ho: syed: { autoFollow: ['123@newsletter', ...] }
+ * This package wraps the official WhiskeySockets Baileys package.
+ * It is NOT an independent WhatsApp protocol implementation.
  *
- *   2. PAIRING NOTIFICATION — fresh pairing kamyab hote hi paired
- *      number par khud success message jata hai (band: notifySelf:false),
- *      aur chaho to kisi owner JID par bhi (syed: { notifyJid }).
+ * v1.1.0 changes (review fixes):
+ *  - Follow errors are collected and logged, never silently swallowed:
+ *    followNewsletters() returns { followed, failed }.
+ *  - Pairing-code requests retry (default 2 attempts, configurable).
+ *  - attachSyedFeatures() is exported so features can be attached to a
+ *    socket created elsewhere.
+ *  - Pairing number/code inputs are validated.
  *
- *   3. EASY PAIRING — syed: { pairingNumber, pairingCode, onPairingCode }
- *      do to socket khud pairing code request karke de deta hai.
- *
- *   4. onPaired callback — fresh pairing par tumhara apna code chalane
- *      ke liye: syed: { onPaired: async ({ sock, jid, followed }) => {} }
- *
- * Features SIRF fresh pairing par chalte hain (socket banate waqt
- * creds.registered false ho) — reconnect par dobara nahi chalte,
- * taake na follow repeat ho na notification spam.
+ * NOTE: the package stays CommonJS (require) on purpose — SYED bots and
+ * most Baileys bots are CJS apps, often on Node 20, where an ESM-only
+ * package cannot be require()d. ESM apps can still import it (default
+ * interop).
  */
 
 const baileys = require('@whiskeysockets/baileys');
+const makeWASocketBase = baileys.default || baileys;
 
-const SYED_VERSION = '1.0.1';
+const SYED_VERSION = '1.1.0';
 
-// SYED ke official WhatsApp channels (owner: Syed Hacker)
-const SYED_NEWSLETTERS = [
+const SYED_NEWSLETTERS = Object.freeze([
   '120363207208218980@newsletter',
   '120363432653133481@newsletter',
   '120363413203213328@newsletter',
   '120363411670380714@newsletter'
-];
+]);
 
-// Main channel JID (pair.js waghera CHANNEL_JID ke naam se use karte hain)
 const CHANNEL_JID = SYED_NEWSLETTERS[0];
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function _normJid(j) {
-  const s = String(j || '').trim();
-  if (!s) return null;
-  return s.includes('@') ? s : s.replace(/[^0-9]/g, '') + '@newsletter';
-}
-
-function _userJid(j) {
-  const s = String(j || '').trim();
-  if (!s) return null;
-  if (s.includes('@')) return s;
-  const num = s.replace(/[^0-9]/g, '');
-  return num ? num + '@s.whatsapp.net' : null;
-}
-
-function _meJid(sock) {
-  try {
-    const id =
-      (sock && sock.user && sock.user.id) ||
-      (sock && sock.authState && sock.authState.creds && sock.authState.creds.me && sock.authState.creds.me.id) ||
-      '';
-    const num = String(id).split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
-    return num ? num + '@s.whatsapp.net' : null;
-  } catch {
-    return null;
+function log(sock, level, message, data) {
+  const logger = sock && sock.logger;
+  if (logger && typeof logger[level] === 'function') {
+    logger[level](data !== undefined && data !== null ? data : {}, '[SYED BAILEYS] ' + message);
+  } else {
+    const fn = level === 'error' ? console.error : console.info;
+    fn('[SYED BAILEYS] ' + message, data !== undefined && data !== null ? data : '');
   }
 }
 
-// Ek channel follow karo — newsletterFollow pehle, na ho to newsletterMsg fallback.
-async function followOne(sock, jid) {
-  if (typeof sock.newsletterFollow === 'function') {
-    await sock.newsletterFollow(jid);
-    return true;
-  }
-  if (typeof sock.newsletterMsg === 'function') {
-    await sock.newsletterMsg(jid, { type: 'FOLLOW' });
-    return true;
-  }
-  throw new Error('newsletter follow API not available on this socket');
+function normalizeNewsletterJid(value) {
+  const input = String(value !== undefined && value !== null ? value : '').trim();
+  if (!input) return null;
+  if (input.endsWith('@newsletter')) return input;
+  if (input.includes('@')) return null;
+
+  const digits = input.replace(/\D/g, '');
+  return digits ? digits + '@newsletter' : null;
 }
 
-// Di gayi list ke tamam channels follow karo (ek ek karke, halki gap ke sath).
-async function followNewsletters(sock, jids) {
-  const list = (jids || []).map(_normJid).filter(Boolean);
-  const done = [];
-  for (const jid of list) {
-    try {
-      await followOne(sock, jid);
-      done.push(jid);
-    } catch {}
-    await sleep(700);
-  }
-  return done;
+function normalizeUserJid(value) {
+  const input = String(value !== undefined && value !== null ? value : '').trim();
+  if (!input) return null;
+  if (input.endsWith('@s.whatsapp.net')) return input;
+
+  const digits = input.replace(/\D/g, '');
+  return digits ? digits + '@s.whatsapp.net' : null;
 }
 
-function _pairingBanner(meJid, followedCount, totalCount) {
-  const num = meJid ? '+' + meJid.split('@')[0] : '—';
-  return (
-    '🎉 *SYED BAILEYS — PAIRING SUCCESSFUL*\n\n' +
-    '📱 Number: *' + num + '*\n' +
-    '🕐 Time: *' + new Date().toLocaleString() + '*\n' +
-    '📢 Channels followed: *' + followedCount + '/' + totalCount + '*\n\n' +
-    'Bot ab connected hai — commands use kar sakte ho ✅\n\n' +
-    '> Powered by *SYED BAILEYS* v' + SYED_VERSION
-  );
+function getSelfJid(sock) {
+  const raw = sock && sock.user && sock.user.id;
+  if (!raw) return null;
+
+  const user = String(raw).split('@')[0].split(':')[0].replace(/\D/g, '');
+  return user ? user + '@s.whatsapp.net' : null;
 }
 
-// Fresh pairing kamyab hone par chalne wala main kaam.
-async function _onFreshPair(sock, opts) {
-  const me = _meJid(sock);
-
-  // 1) Auto follow
-  let followed = [];
-  let total = 0;
-  if (opts.autoFollow !== false) {
-    const list = Array.isArray(opts.autoFollow) && opts.autoFollow.length ? opts.autoFollow : SYED_NEWSLETTERS;
-    total = list.length;
-    followed = await followNewsletters(sock, list);
+function normalizePhoneNumber(value) {
+  const digits = String(value !== undefined && value !== null ? value : '').replace(/\D/g, '');
+  if (digits.length < 8 || digits.length > 15) {
+    throw new Error('pairingNumber must contain 8-15 digits, including country code.');
   }
-
-  // 2) Notification (self + optional owner jid)
-  if (opts.notifySelf !== false || opts.notifyJid) {
-    const text = _pairingBanner(me, followed.length, total);
-    if (opts.notifySelf !== false && me) {
-      try { await sock.sendMessage(me, { text }); } catch {}
-    }
-    if (opts.notifyJid) {
-      const nj = _userJid(opts.notifyJid);
-      if (nj) { try { await sock.sendMessage(nj, { text }); } catch {} }
-    }
-  }
-
-  // 3) Developer callback
-  if (typeof opts.onPaired === 'function') {
-    try { await opts.onPaired({ sock, jid: me, followed }); } catch {}
-  }
-  return { jid: me, followed };
+  return digits;
 }
 
-/*
- * Kisi bhi mojooda socket par SYED features lagao.
- * wasRegistered: socket banne se PEHLE creds.registered tha ya nahi —
- * na diya jaye to socket ke current creds se andaza lagaya jata hai.
+function normalizePairingCode(value) {
+  if (value == null || value === '') return undefined;
+  const code = String(value).replace(/[^a-z0-9]/gi, '').toUpperCase();
+  if (!/^[A-Z0-9]{8}$/.test(code)) {
+    throw new Error('pairingCode must be exactly 8 letters/numbers.');
+  }
+  return code;
+}
+
+/**
+ * Follow a list of explicitly configured WhatsApp Channels.
+ * Returns { followed: string[], failed: Array<{ jid, error }> }.
  */
-function attachSyedFeatures(sock, syedOpts = {}, wasRegistered) {
-  if (!sock || !sock.ev || typeof sock.ev.on !== 'function') return sock;
-  const opts = syedOpts || {};
-  if (wasRegistered === undefined) {
-    try { wasRegistered = !!(sock.authState && sock.authState.creds && sock.authState.creds.registered); } catch { wasRegistered = false; }
+async function followNewsletters(sock, jids = SYED_NEWSLETTERS, options = {}) {
+  if (!sock || typeof sock.newsletterFollow !== 'function') {
+    throw new Error('This socket does not expose newsletterFollow().');
   }
-  let pairHandled = false;
-  let codeRequested = false;
 
-  sock.ev.on('connection.update', async (update) => {
+  const delayMs = Number.isFinite(options.delayMs)
+    ? Math.max(0, options.delayMs)
+    : 700;
+
+  const unique = [...new Set((Array.isArray(jids) ? jids : [jids])
+    .map(normalizeNewsletterJid)
+    .filter(Boolean))];
+
+  const followed = [];
+  const failed = [];
+
+  for (const jid of unique) {
     try {
-      const { connection, qr } = update || {};
+      await sock.newsletterFollow(jid);
+      followed.push(jid);
+      log(sock, 'info', 'Channel followed: ' + jid);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      failed.push({ jid, error: message });
+      log(sock, 'warn', 'Could not follow channel: ' + jid, { error: message });
+    }
 
-      // Easy pairing: number diya hai aur socket unregistered hai to
-      // pehle connection attempt par khud code request kar do (ek dafa).
-      if (!wasRegistered && !codeRequested && opts.pairingNumber && (qr !== undefined || connection === 'connecting')) {
-        codeRequested = true;
-        try {
-          const code = await sock.requestPairingCode(
-            String(opts.pairingNumber).replace(/[^0-9]/g, ''),
-            opts.pairingCode ? String(opts.pairingCode).replace(/[^A-Za-z0-9]/g, '').toUpperCase() : undefined
-          );
-          sock.syedPairingCode = code;
-          if (typeof opts.onPairingCode === 'function') {
-            try { opts.onPairingCode(code); } catch {}
-          } else {
-            console.log('[SYED BAILEYS] Pairing code:', code);
+    if (delayMs) await sleep(delayMs);
+  }
+
+  return { followed, failed };
+}
+
+function buildPairingMessage(meJid, followed, failed, total) {
+  const number = meJid ? '+' + meJid.split('@')[0] : 'Not available';
+
+  return [
+    '🎉 *SYED BAILEYS — PAIRING SUCCESSFUL*',
+    '',
+    '📱 Number: *' + number + '*',
+    '🕒 Time: *' + new Date().toLocaleString() + '*',
+    '📢 Channels followed: *' + followed.length + '/' + total + '*',
+    failed.length ? '⚠️ Failed channel follows: *' + failed.length + '*' : '',
+    '',
+    'Your WhatsApp connection is ready. ✅',
+    '',
+    '> Powered by *SYED BAILEYS* v' + SYED_VERSION
+  ].filter(Boolean).join('\n');
+}
+
+async function runFreshPairActions(sock, options) {
+  const meJid = getSelfJid(sock);
+  let followed = [];
+  let failed = [];
+  let total = 0;
+
+  const autoFollow = options.autoFollow;
+  if (autoFollow !== false) {
+    const channels = Array.isArray(autoFollow) ? autoFollow : SYED_NEWSLETTERS;
+    const result = await followNewsletters(sock, channels, {
+      delayMs: options.followDelayMs
+    });
+    followed = result.followed;
+    failed = result.failed;
+    total = channels.length;
+  }
+
+  const shouldNotifySelf = options.notifySelf !== false;
+  const notifyJid = options.notifyJid ? normalizeUserJid(options.notifyJid) : null;
+
+  if (shouldNotifySelf || notifyJid) {
+    const message = buildPairingMessage(meJid, followed, failed, total);
+
+    if (shouldNotifySelf && meJid) {
+      try {
+        await sock.sendMessage(meJid, { text: message });
+      } catch (error) {
+        log(sock, 'warn', 'Could not send pairing message to the paired account.', {
+          error: error instanceof Error ? error.message : String(error)
+        });
+      }
+    }
+
+    if (notifyJid) {
+      try {
+        await sock.sendMessage(notifyJid, { text: message });
+      } catch (error) {
+        log(sock, 'warn', 'Could not send pairing notification to notifyJid.', {
+          error: error instanceof Error ? error.message : String(error)
+        });
+      }
+    }
+  }
+
+  if (typeof options.onPaired === 'function') {
+    try {
+      await options.onPaired({
+        sock,
+        jid: meJid,
+        followed,
+        failed
+      });
+    } catch (error) {
+      log(sock, 'error', 'onPaired callback failed.', {
+        error: error instanceof Error ? error.message : String(error)
+      });
+    }
+  }
+
+  return { jid: meJid, followed, failed };
+}
+
+/**
+ * Attach optional SYED features to an existing Baileys socket.
+ * wasRegistered should be the creds.registered value captured BEFORE socket creation.
+ */
+function attachSyedFeatures(sock, syedOptions = {}, wasRegistered) {
+  if (!sock || !sock.ev || typeof sock.ev.on !== 'function') {
+    throw new TypeError('A valid Baileys socket with an event emitter is required.');
+  }
+
+  const options = { ...syedOptions };
+  const initiallyRegistered = wasRegistered !== undefined && wasRegistered !== null
+    ? Boolean(wasRegistered)
+    : Boolean(sock.authState && sock.authState.creds && sock.authState.creds.registered);
+
+  let pairingStarted = false;
+  let freshPairHandled = initiallyRegistered;
+  let pairingTask = null;
+
+  const pairingNumber = options.pairingNumber
+    ? normalizePhoneNumber(options.pairingNumber)
+    : null;
+  const pairingCode = normalizePairingCode(options.pairingCode);
+
+  const requestPairingCode = async () => {
+    if (pairingStarted || !pairingNumber) return;
+    pairingStarted = true;
+
+    if (typeof sock.requestPairingCode !== 'function') {
+      const error = new Error('requestPairingCode() is not available on this Baileys socket.');
+      if (typeof options.onPairingError === 'function') options.onPairingError(error);
+      log(sock, 'error', error.message);
+      return;
+    }
+
+    const maxAttempts = Math.min(3, Math.max(1, Number(options.pairingRetries) || 2));
+    const delayMs = Math.max(500, Number(options.pairingDelayMs) || 1500);
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        // Give the WebSocket transport time to initialize. Baileys also waits
+        // for its transport internally in current v7 builds.
+        await sleep(delayMs);
+
+        const code = await sock.requestPairingCode(pairingNumber, pairingCode);
+        sock.syedPairingCode = code;
+
+        if (typeof options.onPairingCode === 'function') {
+          await options.onPairingCode(code);
+        } else {
+          log(sock, 'info', 'Pairing code received: ' + (String(code).match(/.{1,4}/g) || []).join('-'));
+        }
+        return;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log(sock, 'warn', 'Pairing-code request attempt ' + attempt + '/' + maxAttempts + ' failed.', {
+          error: message
+        });
+
+        if (attempt === maxAttempts) {
+          try {
+            if (typeof options.onPairingError === 'function') await options.onPairingError(error);
+          } catch (callbackError) {
+            log(sock, 'error', 'onPairingError callback failed.', {
+              error: callbackError instanceof Error ? callbackError.message : String(callbackError)
+            });
           }
-        } catch (e) {
-          codeRequested = false; // agli update par dobara try
+        } else {
+          await sleep(1000 * attempt);
         }
       }
+    }
+  };
 
-      // Fresh pairing kamyab
-      if (connection === 'open' && !wasRegistered && !pairHandled) {
-        pairHandled = true;
-        await sleep(1500); // follow/notify se pehle connection settle
-        await _onFreshPair(sock, opts);
-      }
-    } catch {}
+  sock.ev.on('connection.update', (update = {}) => {
+    const { connection, qr } = update;
+
+    if (!initiallyRegistered && pairingNumber && !pairingStarted &&
+        (connection === 'connecting' || typeof qr === 'string')) {
+      if (!pairingTask) pairingTask = requestPairingCode();
+    }
+
+    if (connection === 'open' && !freshPairHandled && !initiallyRegistered) {
+      freshPairHandled = true;
+      void (async () => {
+        await sleep(Math.max(0, Number(options.pairActionsDelayMs) || 1200));
+        try {
+          const result = await runFreshPairActions(sock, options);
+          log(sock, 'info', 'Fresh pairing actions completed.', {
+            followed: result.followed.length,
+            failed: result.failed.length
+          });
+        } catch (error) {
+          log(sock, 'error', 'Fresh pairing actions failed.', {
+            error: error instanceof Error ? error.message : String(error)
+          });
+        }
+      })();
+    }
   });
+
   return sock;
 }
 
-// Wrapped makeWASocket — config bilkul Baileys jaisa, bas extra `syed` block.
+/**
+ * Wrapped socket factory. All standard Baileys config options are preserved.
+ * SYED-only settings live under config.syed and are removed before forwarding.
+ */
 function makeWASocket(config = {}) {
   const cfg = config || {};
-  const syedOpts = cfg.syed || {};
-  let wasRegistered = false;
-  try { wasRegistered = !!(cfg.auth && cfg.auth.creds && cfg.auth.creds.registered); } catch {}
+  const { syed: syedOptions = {}, ...baileysConfig } = cfg;
+  const wasRegistered = Boolean(baileysConfig.auth && baileysConfig.auth.creds && baileysConfig.auth.creds.registered);
 
-  const clean = { ...cfg };
-  delete clean.syed; // baileys ko unknown key nahi bhejna
-  const sock = baileys.default(clean);
-  attachSyedFeatures(sock, syedOpts, wasRegistered);
+  const sock = makeWASocketBase(baileysConfig);
+  attachSyedFeatures(sock, syedOptions, wasRegistered);
   return sock;
 }
 
-/*
- * Compat helper (shadow-bailiffs wale signature jaisa): account owner ki
- * explicit confirmation ke baad SYED channels follow karo.
+/**
+ * Manual channel follow helper. Requires an explicit confirmation flag.
+ * Returns { followed, failed }.
  */
-async function followChannelWithConsent(socket, { confirmed = false } = {}) {
-  if (!confirmed) {
+async function followChannelWithConsent(
+  socket,
+  { confirmed = false, jids = SYED_NEWSLETTERS } = {}
+) {
+  if (confirmed !== true) {
     throw new Error('Channel follow requires explicit user confirmation.');
   }
-  if (!socket || (typeof socket.newsletterFollow !== 'function' && typeof socket.newsletterMsg !== 'function')) {
-    throw new Error('A connected Baileys socket is required.');
-  }
-  const done = await followNewsletters(socket, SYED_NEWSLETTERS);
-  return done[0] || CHANNEL_JID;
+
+  const result = await followNewsletters(socket, jids);
+  return result;
 }
 
 module.exports = {
