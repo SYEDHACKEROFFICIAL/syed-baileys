@@ -1,13 +1,13 @@
 const {
   default: makeWASocket,
   useMultiFileAuthState,
-  fetchLatestBaileysVersion
+  getLatestWaVersion
 } = require('../index.js');
 const pino = require('pino');
 
 (async () => {
   const { state, saveCreds } = await useMultiFileAuthState('./auth_info');
-  const { version } = await fetchLatestBaileysVersion();
+  const version = await getLatestWaVersion();
 
   const sock = makeWASocket({
     version,
