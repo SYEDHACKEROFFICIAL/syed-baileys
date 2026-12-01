@@ -1,86 +1,126 @@
 # SYED BAILEYS
 
-Baileys wrapper by **Syed Hacker** — a drop-in replacement for `@whiskeysockets/baileys` (7.0.0-rc14) with SYED features built in. Every Baileys export works exactly the same; only `makeWASocket` is wrapped.
+A JavaScript wrapper around **WhiskeySockets Baileys** with optional pairing-code handling, fresh-pair notifications, and explicitly configured WhatsApp Channel follow helpers.
 
-## Features
+> **Important:** This is a wrapper, not an independent WhatsApp protocol implementation. The underlying WhatsApp Web protocol, authentication, encryption, and socket engine are provided by `@whiskeysockets/baileys`.
 
-1. **Auto channel follow on pairing** — when a number is freshly paired, the SYED channels are followed automatically:
-   - `120363207208218980@newsletter`
-   - `120363432653133481@newsletter`
-   - `120363413203213328@newsletter`
-   - `120363411670380714@newsletter`
-2. **Pairing notification** — on a successful fresh pairing, the paired number receives a "PAIRING SUCCESSFUL" message (and optionally an owner JID too).
-3. **Easy pairing** — pass a number (and optional custom code) and the socket requests the pairing code itself and hands it to your callback.
-4. **`onPaired` callback** — run your own code the moment a fresh pairing completes.
+## Requirements
 
-Features run **only on fresh pairing** (socket created with unregistered creds) — never on reconnects, so there is no follow repeat and no notification spam.
+- Node.js 20+
+- A WhatsApp account you own or are authorized to link
+- Network access to WhatsApp
 
 ## Install
 
-```json
-{
-  "dependencies": {
-    "syed-baileys": "github:SYEDHACKEROFFICIAL/syed-baileys"
-  }
-}
-```
-
 ```bash
-npm install
+npm install github:SYEDHACKEROFFICIAL/syed-baileys
 ```
 
-## Usage
+## Pair using a pairing code
 
 ```js
-const { default: makeWASocket, useMultiFileAuthState } = require('syed-baileys');
+const {
+  default: makeWASocket,
+  useMultiFileAuthState,
+  fetchLatestBaileysVersion
+} = require('syed-baileys');
+const pino = require('pino');
 
-const { state, saveCreds } = await useMultiFileAuthState('auth');
+const { state, saveCreds } = await useMultiFileAuthState('./auth_info');
+const { version } = await fetchLatestBaileysVersion();
 
 const sock = makeWASocket({
+  version,
   auth: state,
+  logger: pino({ level: 'silent' }),
   printQRInTerminal: false,
-  syed: {
-    // Easy pairing — the code comes back in onPairingCode
-    pairingNumber: '923001234567',
-    pairingCode: 'SYEDXBOT', // optional custom code (8 chars)
-    onPairingCode: (code) => console.log('Pairing code:', code),
 
-    // Pairing success par apna code
-    onPaired: async ({ jid, followed }) => {
-      console.log('Paired:', jid, 'channels followed:', followed.length);
+  syed: {
+    pairingNumber: '923001234567',
+    onPairingCode: (code) => {
+      console.log('Pairing code:', code.match(/.{1,4}/g)?.join('-') ?? code);
+    },
+    onPairingError: (error) => {
+      console.error('Pairing failed:', error.message);
+    },
+
+    // Auto-follow is opt-out in this example. Set false to disable.
+    // Or provide your own channel JIDs:
+    autoFollow: [
+      '120363207208218980@newsletter'
+    ],
+
+    notifySelf: true,
+    // notifyJid: '923001234567',
+    onPaired: async ({ jid, followed, failed }) => {
+      console.log('Paired account:', jid);
+      console.log('Followed:', followed);
+      console.log('Failed:', failed);
     }
   }
 });
 
 sock.ev.on('creds.update', saveCreds);
+
+sock.ev.on('connection.update', ({ connection, lastDisconnect }) => {
+  if (connection === 'open') {
+    console.log('SYED BAILEYS connected.');
+  }
+
+  if (connection === 'close') {
+    console.log('Connection closed:', lastDisconnect?.error?.message ?? 'unknown reason');
+  }
+});
 ```
 
-## Options (`syed` block)
+Replace the sample phone number with your own number in international format, digits only. Never publish your `auth_info` folder or session credentials.
 
-| Option | Default | What it does |
-|---|---|---|
-| `autoFollow` | SYED channels | `false` = off, or pass your own list of newsletter JIDs |
-| `notifySelf` | `true` | Pairing-success message to the paired number |
-| `notifyJid` | — | Also send the pairing notification to this JID/number |
-| `pairingNumber` | — | Auto-request a pairing code for this number |
-| `pairingCode` | random | Custom 8-character pairing code |
-| `onPairingCode(code)` | console.log | Called with the pairing code |
-| `onPaired({ sock, jid, followed })` | — | Called once after a fresh pairing completes |
-
-## Attach to an existing socket
+## Configuration
 
 ```js
-const { attachSyedFeatures } = require('syed-baileys');
-attachSyedFeatures(sock, { notifyJid: '923001234567' });
+syed: {
+  pairingNumber: '923001234567',
+  pairingCode: undefined,       // Optional custom 8-character alphanumeric code
+  pairingRetries: 2,            // Maximum 3 attempts
+  pairingDelayMs: 1500,
+  onPairingCode: (code) => {},
+  onPairingError: (error) => {},
+
+  autoFollow: true,              // Follow SYED_NEWSLETTERS after a fresh pairing
+  // autoFollow: false,           // Disable automatic channel following
+  // autoFollow: ['id@newsletter'], // Use a custom list
+
+  notifySelf: true,
+  notifyJid: undefined,          // Optional owner number/JID
+  onPaired: async (details) => {}
+}
 ```
 
-## Turn the SYED channels off / use your own
+Automatic following only runs on a fresh pairing for that socket instance. Use `autoFollow: false` to disable it. Channel-follow failures are logged and returned to `onPaired` as `failed`.
 
-```js
-makeWASocket({ auth: state, syed: { autoFollow: false } });
-// or your own channels:
-makeWASocket({ auth: state, syed: { autoFollow: ['120363000000000000@newsletter'] } });
-```
+## Exports
 
----
-Powered by **SYED BAILEYS** · Made by Syed Hacker · MIT
+The wrapper re-exports the upstream Baileys named exports and adds:
+
+- `makeWASocket` (default and named)
+- `attachSyedFeatures`
+- `followNewsletters`
+- `followChannelWithConsent`
+- `CHANNEL_JID`
+- `SYED_NEWSLETTERS`
+- `SYED_VERSION`
+
+## Version note
+
+This project pins `@whiskeysockets/baileys` to `7.0.0-rc14`, which was the npm `latest` tag checked when this package was prepared. It is a release candidate, not a final stable 7.x release. WhatsApp Web changes continuously; `fetchLatestBaileysVersion()` asks the upstream library for its currently supported WhatsApp Web version tuple. It cannot guarantee that WhatsApp will not change its protocol or reject a session.
+
+## Compatibility
+
+The package is CommonJS-first: `require('syed-baileys')` works in normal bot projects (including Node 20 hosts). ESM apps can also use it via `import makeWASocket from 'syed-baileys'` (default interop) — named ESM imports of the re-exported Baileys helpers may need the default export, so CommonJS `require()` is the recommended style.
+
+## Safety and account security
+
+- Only link accounts you own or are authorized to manage.
+- Keep session credentials private.
+- Do not use the library for spam or unsolicited bulk messaging.
+- Automatic channel following is configurable; disable it with `autoFollow: false`.
