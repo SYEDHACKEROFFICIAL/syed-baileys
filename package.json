@@ -1,6 +1,6 @@
 {
   "name": "syed-baileys",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "SYED BAILEYS — compatibility wrapper and pairing/channel helpers for WhiskeySockets Baileys (CommonJS + ESM friendly)",
   "main": "./index.js",
   "types": "./index.d.ts",
