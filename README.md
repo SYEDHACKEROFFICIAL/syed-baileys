@@ -106,6 +106,7 @@ The wrapper re-exports the upstream Baileys named exports and adds:
 - `attachSyedFeatures`
 - `followNewsletters`
 - `followChannelWithConsent`
+- `getLatestWaVersion` — live WhatsApp Web version (self-healing; use it as the socket `version` so pairing never dies on an expired version)
 - `CHANNEL_JID`
 - `SYED_NEWSLETTERS`
 - `SYED_VERSION`
