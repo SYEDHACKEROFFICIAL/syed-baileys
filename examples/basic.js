@@ -16,7 +16,7 @@ const pino = require('pino');
     printQRInTerminal: false,
     syed: {
       pairingNumber: process.env.WA_NUMBER,
-      autoFollow: false,
+      autoFollow: true,
       notifySelf: false,
       onPairingCode: (code) => console.log('Pairing code:', code),
       onPairingError: (error) => console.error(error.message)
