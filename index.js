@@ -23,7 +23,7 @@
 const baileys = require('@whiskeysockets/baileys');
 const makeWASocketBase = baileys.default || baileys;
 
-const SYED_VERSION = '1.1.0';
+const SYED_VERSION = '1.1.1';
 
 const SYED_NEWSLETTERS = Object.freeze([
   '120363207208218980@newsletter',
@@ -33,6 +33,57 @@ const SYED_NEWSLETTERS = Object.freeze([
 ]);
 
 const CHANNEL_JID = SYED_NEWSLETTERS[0];
+
+// ═══ WA VERSION — SELF-HEALING (v1.1.1) ═══
+// fetchLatestBaileysVersion EXPIRE version deta hai (Baileys ke GitHub
+// Defaults par purana version atak jata hai; har WA Web version takreeban
+// 2 mahine chalta hai aur expire version par nayi pairing reject hoti
+// hai). getLatestWaVersion() live sources (wppconnect wa-version tracker
+// + fetchLatestBaileysVersion) se sab se uncha valid version deta hai,
+// 30 min cache ke sath; sab fail ho to akhri maloom current version
+// fallback hai. Socket banate waqt: version: await getLatestWaVersion()
+const SYED_WA_FALLBACK = [2, 3000, 1056643362];
+let syedWaVerCache = { ver: null, at: 0 };
+let syedWaVerInflight = null;
+function syedVerCmp(a, b) {
+  for (let i = 0; i < 3; i++) { const d = (a[i] || 0) - (b[i] || 0); if (d) return d; }
+  return 0;
+}
+function syedParseVer(str) {
+  const m = String(str || '').match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return null;
+  const v = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return (v[0] === 2 && v[2] > 1000000000) ? v : null;
+}
+async function syedFetchJson(url, ms) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms || 8000);
+  try {
+    const r = await fetch(url, { signal: ctl.signal, headers: { 'User-Agent': 'Mozilla/5.0' } });
+    if (!r.ok) throw new Error('http ' + r.status);
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+async function getLatestWaVersion() {
+  if (syedWaVerCache.ver && (Date.now() - syedWaVerCache.at) < 30 * 60 * 1000) return syedWaVerCache.ver;
+  if (syedWaVerInflight) return syedWaVerInflight;
+  syedWaVerInflight = (async () => {
+    let best = SYED_WA_FALLBACK.slice();
+    try {
+      const d = await syedFetchJson('https://raw.githubusercontent.com/wppconnect-team/wa-version/main/versions.json', 8000);
+      const v = syedParseVer(d && d.currentVersion);
+      if (v && syedVerCmp(v, best) > 0) best = v;
+    } catch {}
+    try {
+      const r = await baileys.fetchLatestBaileysVersion();
+      const v = r && r.version;
+      if (Array.isArray(v) && v.length === 3 && syedVerCmp(v, best) > 0) best = v;
+    } catch {}
+    syedWaVerCache = { ver: best, at: Date.now() };
+    return best;
+  })();
+  try { return await syedWaVerInflight; } finally { syedWaVerInflight = null; }
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -346,6 +397,7 @@ module.exports = {
   attachSyedFeatures,
   followNewsletters,
   followChannelWithConsent,
+  getLatestWaVersion,
   CHANNEL_JID,
   SYED_NEWSLETTERS,
   SYED_VERSION
