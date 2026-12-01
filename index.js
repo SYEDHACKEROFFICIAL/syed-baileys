@@ -28,7 +28,7 @@
 
 const baileys = require('@whiskeysockets/baileys');
 
-const SYED_VERSION = '1.0.0';
+const SYED_VERSION = '1.0.1';
 
 // SYED ke official WhatsApp channels (owner: Syed Hacker)
 const SYED_NEWSLETTERS = [
@@ -37,6 +37,9 @@ const SYED_NEWSLETTERS = [
   '120363413203213328@newsletter',
   '120363411670380714@newsletter'
 ];
+
+// Main channel JID (pair.js waghera CHANNEL_JID ke naam se use karte hain)
+const CHANNEL_JID = SYED_NEWSLETTERS[0];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -201,12 +204,29 @@ function makeWASocket(config = {}) {
   return sock;
 }
 
+/*
+ * Compat helper (shadow-bailiffs wale signature jaisa): account owner ki
+ * explicit confirmation ke baad SYED channels follow karo.
+ */
+async function followChannelWithConsent(socket, { confirmed = false } = {}) {
+  if (!confirmed) {
+    throw new Error('Channel follow requires explicit user confirmation.');
+  }
+  if (!socket || (typeof socket.newsletterFollow !== 'function' && typeof socket.newsletterMsg !== 'function')) {
+    throw new Error('A connected Baileys socket is required.');
+  }
+  const done = await followNewsletters(socket, SYED_NEWSLETTERS);
+  return done[0] || CHANNEL_JID;
+}
+
 module.exports = {
   ...baileys,
   default: makeWASocket,
   makeWASocket,
   attachSyedFeatures,
   followNewsletters,
+  followChannelWithConsent,
+  CHANNEL_JID,
   SYED_NEWSLETTERS,
   SYED_VERSION
 };
